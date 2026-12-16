@@ -351,7 +351,7 @@ hub() {
 		"Lockers"
 	)
 	local urls=(
-		"https://code.42.tech/home/"
+		"https://intra.42.tech/home/"
 		"https://app.42.tech/"
 		"https://clustermap.42.tech/"
 		"https://dash.42paris.fr/"
