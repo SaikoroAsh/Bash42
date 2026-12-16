@@ -50,12 +50,14 @@ _help42_plain()
     echo -e "  ║   ${CYANB} gu   :${WHITE} Add all modified files${CYAN}                                         ║"
     echo -e "  ║   ${CYANB} gs   :${WHITE} Run git status${CYAN}                                                 ║"
     echo -e "  ║   ${CYANB} gp   :${WHITE} Run git push on the actual branch${CYAN}                              ║"
+    echo -e "  ║   ${CYANB} gl   :${WHITE} Run git pull on the actual branch${CYAN} ${NEW}                        ║"
     echo -e "  ║   ${CYANB} gc   :${WHITE} Run git clone${CYAN}                                                  ║"
     echo -e "  ║   ${CYANB} gcd  :${WHITE} Git clone and go to the directory created${CYAN}                      ║"
     echo -e "  ║   ${CYANB} gd   :${WHITE} Commit to your git repo and pushes it directly${CYAN}                 ║"
     echo -e "  ║   ${CYANB} gsc  :${WHITE} Select files, enter a message, commit and push${CYAN} ${NEW}           ║"
     echo -e "  ║   ${CYANB} grc  :${WHITE} Revert to a commit or edit a commit message${CYAN} ${NEW}              ║"
-    echo -e "  ║   ${CYANB} gcp  :${WHITE} Pick commits from another branch and cherry-pick them${CYAN} ${NEW}    ║"
+    echo -e "  ║   ${CYANB} gcp  :${WHITE} Pick commits or files from another branch${CYAN} ${NEW}                ║"
+    echo -e "  ║   ${CYANB} gst  :${WHITE} Browse, apply, pop or drop your stashes${CYAN} ${NEW}                  ║"
     echo -e "  ║   ${CYANB} gre  :${WHITE} Relink your local repo to a a new remote${CYAN}                       ║"
     echo -e "  ║   ${CYANB} gbr  :${WHITE} Interface your git branches${CYAN} ${UPDATED}                          ║"
     echo -e "  ║   ${CYANB} gbc  :${WHITE} Creates a new branch${CYAN} ${NEW}                                     ║"
@@ -117,12 +119,14 @@ _help42_load_entries()
         "gu|Stage modified and deleted tracked files|Stage updates and removals for tracked files without adding new untracked items. Useful for a focused save before a commit."
         "gs|Show repository status|Display the current branch, tracked changes, staged files, and untracked files so you know exactly what is pending."
         "gp|Push the current branch|Push the branch currently checked out, without forcing the branch name to main. This is the default branch-safe push command."
+        "gl|Pull the current branch|Run git pull to fetch the latest commits of the branch you are on and merge them into it. Arguments are passed to git pull, for example gl --rebase."
         "gc|Clone a Git repository|Clone a remote repository and keep the standard workflow short and predictable. Useful when you want to start from an existing project quickly."
         "gcd|Clone a repo and enter it|Clone a repository and immediately move into the created directory, reducing the setup steps between cloning and editing."
         "gd|Commit and push directly|Create a commit with the given message and immediately push it upstream. Good for quick save-and-sync work."
-        "gsc|Interactive commit helper|Select files, write a commit message, and push from a full-screen Bash UI. This is the guided git workflow for people who prefer a menu over raw Git commands."
-        "grc|Revert to a commit or edit its message|Browse the commit history in a full-screen UI, with the full commit message shown on the right. Press enter on a commit and confirm to undo every commit made after it with git revert, in a single new commit. History is kept, nothing is force-pushed. Press e to edit the whole message of the selected commit in your git editor (core.editor, $EDITOR or vi), check the new message on the right and confirm: the commit and the ones after it are rebuilt with the exact same files (no rebase, so no conflicts, merge commits included), and before you confirm grc lists what keeps the old version: remote branches (force push needed), other local branches and tags. Lines starting with # in your message are kept. Commits load as you scroll, so large repos open instantly."
-        "gcp|Cherry-pick commits from another branch|Browse the commits of another branch that are not on yours yet, with the full message on the right. Switch the source branch with left/right, toggle commits with space, then press enter and confirm to cherry-pick them (oldest first) onto your current branch."
+        "gsc|Interactive commit helper|Select files, write a commit message, and push from a full-screen Bash UI. Press enter to commit and push, or c in the file list to commit without pushing. This is the guided git workflow for people who prefer a menu over raw Git commands."
+        "grc|Revert to a commit or edit its message|Browse the commit history in a full-screen UI, with the full commit message shown on the right. Press enter on a commit and confirm to undo every commit made after it: the files are put back as they were at that commit, in a single new commit, even if there are merges in between. History is kept, nothing is force-pushed. Press e to edit the whole message of the selected commit in your git editor (core.editor, $EDITOR or vi), check the new message on the right and confirm: the commit and the ones after it are rebuilt with the exact same files (no rebase, so no conflicts, merge commits included), and before you confirm grc lists what keeps the old version: remote branches (force push needed), other local branches and tags. Lines starting with # in your message are kept. Commits load as you scroll, so large repos open instantly."
+        "gcp|Cherry-pick commits or copy files from another branch|Browse the commits of another branch that are not on yours yet, with the full message on the right. Switch the source branch with left/right, toggle commits with space, then press enter and confirm to cherry-pick them (oldest first) onto your current branch. Press tab to switch to files: see what differs from the source branch, preview each file on the right, toggle them with space, and press enter to copy them onto your branch. New files are added, existing ones replaced, and they are staged but not committed so you can check them first. Files with uncommitted changes are never overwritten."
+        "gst|Browse and restore stashes|Browse your stashes in a full-screen UI, newest first, with the files and the diff of the selected one on the right, untracked files included. Press enter to apply a stash and keep it, p to apply it and drop it, r to drop it without applying, or d to read the full diff. Each action asks for confirmation. If applying causes a conflict, the stash is kept. The hash of dropped stashes is printed when you leave, so you can get one back with git stash apply. Create a stash with git stash push -m followed by a message (add -u to include new files)."
         "gre|Relink a repo to a new remote|Point origin to the given URL (checked first, so a typo never leaves the repo without a remote), then push the current branch and set it as upstream."
         "gbr|Browse and manage branches|Open a full-screen branch browser to move around local and remote branches, inspect their state, merge them, or delete them safely."
         "gbc|Create and switch to a new branch|Create a new locally named branch and immediately check it out so the next work happens in the correct context."
@@ -152,7 +156,7 @@ _help42_load_entries()
         case $name in
             ccw|ff|v|vh|a|rv) category='C Editor & Compilation' ;;
             p|ffp|cve|on|off) category='Python' ;;
-            gg|ga|gaa|gu|gs|gp|gc|gcd|gd|gsc|grc|gcp|gre|gbr|gbc|gav|grpo|grv) category='Git' ;;
+            gg|ga|gaa|gu|gs|gp|gl|gc|gcd|gd|gsc|grc|gcp|gst|gre|gbr|gbc|gav|grpo|grv) category='Git' ;;
             nav|cpal|iph|mask|fdata|fm|hub|vsc|cln) category='Terminal and Tools' ;;
             *) category='Bash42' ;;
         esac

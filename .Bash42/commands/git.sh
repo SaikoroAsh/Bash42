@@ -5,14 +5,23 @@ gg()
 {
         if [[ $# == 0 ]]; then
                 echo -e '\033[31mPlease specify a file extension like "c" "py"...\033[0m'
-        else
-                for arg in "$@"
-                do
-                        # Git pathspec: matches at any depth and also stages deleted files
-                        git add -- "*.$arg"
-                done
-                git commit
+                return 1
         fi
+        git rev-parse --is-inside-work-tree &>/dev/null || { echo "not a git repo"; return 1; }
+        local arg
+        local -a specs=()
+        for arg in "$@"
+        do
+                # Git pathspec: matches at any depth and also stages deleted files
+                specs+=("*.$arg")
+                git add -- "*.$arg"
+        done
+        # Without this check, a wrong extension would commit whatever was already staged
+        if git diff --cached --quiet -- "${specs[@]}"; then
+                echo -e "\033[31mNothing to commit for: $*\033[0m"
+                return 1
+        fi
+        git commit
 }
 
 
@@ -28,7 +37,22 @@ alias gu="git add -u"
 alias gs="git status"
 
 
-alias gp="git push"
+# Push the current branch, and set its upstream on origin if it has none yet (new branch).
+# With arguments, it is a plain git push.
+_b42_push()
+{
+	if (( $# )) || git rev-parse --abbrev-ref '@{u}' &>/dev/null; then
+		git push "$@"
+	else
+		git push -u origin HEAD
+	fi
+}
+
+
+alias gp="_b42_push"
+
+
+alias gl="git pull"
 
 
 alias gc="git clone"
@@ -62,7 +86,8 @@ gd()
 		echo -e '\033[31mPlease specify a commit message.\033[0m'
 		return 1
 	fi
-	git commit -m "$1" && git push
+	# "$*" so that the message also works without quotes
+	git commit -m "$*" && _b42_push
 }
 
 
@@ -385,12 +410,16 @@ gsc() {
     local RED=$'\e[31m' GRN=$'\e[32m' YEL=$'\e[33m' BLU=$'\e[34m' CYN=$'\e[36m'
     local BG=$'\e[48;5;237m'
 
-    local -a paths=() st=() sl=() sc=() checked=() staged=()
-    local e x y l p _
+    # git status gives paths from the root of the repo, so every command below runs from there
+    local root=$(git rev-parse --show-toplevel)
+    local -a gitr=(git -C "$root" --literal-pathspecs)
+    local -a paths=() from=() st=() sl=() sc=() checked=() staged=()
+    local e x y l p o _
     while IFS= read -r -d '' e; do
         x=${e:0:1}; y=${e:1:1}; p=${e:3}
-        [[ $x == [RC] ]] && IFS= read -r -d '' _
-        paths+=("$p"); st+=("${e:0:2}")
+        # Renames and copies are followed by the old path
+        o=""; [[ $x == [RC] || $y == [RC] ]] && IFS= read -r -d '' o
+        paths+=("$p"); from+=("$o"); st+=("${e:0:2}")
         l=$x; [[ $l == " " ]] && l=$y
         sl+=("$l")
         case $l in
@@ -404,8 +433,9 @@ gsc() {
     local n=${#paths[@]}
     (( n == 0 )) && { echo "nothing to commit"; return 0; }
 
-    local cur=0 top=0 mode=nav msg="" pos=0 note="" go=0
+    local cur=0 top=0 mode=nav msg="" pos=0 note="" go=0 push=0
     local k rest i c cols rows vis end ch box bg ptr dir base maxw rule fill txt pill v old branch line
+    local -a picks=()
     branch=$(git branch --show-current)
     old=$(stty -g); stty -echo -isig
     tput smcup; tput civis
@@ -464,8 +494,8 @@ gsc() {
         if [[ -n $note ]]; then printf ' %s⚠ %s%s\n' "$YEL" "$note" "$R"; else echo; fi
 
         if [[ $mode == nav ]]; then
-            printf ' %s↑↓%s%s move%s  %sspace%s%s toggle%s  %sa%s%s all%s  %sd%s%s diff%s  %stab%s%s message%s  %senter%s%s push%s  %sq%s%s quit%s' \
-                "$B" "$R" "$D" "$R" "$B" "$R" "$D" "$R" "$B" "$R" "$D" "$R" "$B" "$R" "$D" "$R" \
+            printf ' %s↑↓%s%s move%s  %sspace%s%s toggle%s  %sa%s%s all%s  %sd%s%s diff%s  %stab%s%s msg%s  %sc%s%s commit%s  %senter%s%s push%s  %sq%s%s quit%s' \
+                "$B" "$R" "$D" "$R" "$B" "$R" "$D" "$R" "$B" "$R" "$D" "$R" "$B" "$R" "$D" "$R" "$B" "$R" "$D" "$R" \
                 "$B" "$R" "$D" "$R" "$B" "$R" "$D" "$R" "$B" "$R" "$D" "$R"
         else
             printf ' %s←→%s%s cursor%s  %stab%s%s files%s  %senter%s%s push%s  %sesc%s%s files%s' \
@@ -492,14 +522,24 @@ gsc() {
             $'\t')
                 if [[ $mode == nav ]]; then mode=edit; pos=${#msg}; else mode=nav; fi
                 continue ;;
-            "")
+            ""|c)
+                # In the message, "c" is just a letter
+                if [[ $k == c && $mode == edit ]]; then :; else
                 if (( c == 0 )); then note="no file checked"; continue; fi
                 if [[ -z $msg ]]; then note="empty commit message"; mode=edit; pos=${#msg}; continue; fi
                 tput cup $(( rows - 1 )) 0; tput el
-                printf ' \e[30;43m PUSH \e[0m Commit %d file(s) and push? %s(y/n)%s ' "$c" "$B" "$R"
-                IFS= read -rsn1 k
-                [[ $k == [yYoO] ]] && { go=1; break; }
-                continue ;;
+                if [[ $k == c ]]; then
+                    printf ' \e[30;42m COMMIT \e[0m Commit %d file(s) without pushing? %s(y/n)%s ' "$c" "$B" "$R"
+                    IFS= read -rsn1 k
+                    [[ $k == [yYoO] ]] && { go=1; break; }
+                else
+                    printf ' \e[30;43m PUSH \e[0m Commit %d file(s) and push? %s(y/n, c = commit only)%s ' "$c" "$B" "$R"
+                    IFS= read -rsn1 k
+                    [[ $k == [yYoO] ]] && { go=1; push=1; break; }
+                    [[ $k == [cC] ]] && { go=1; break; }
+                fi
+                continue
+                fi ;;
         esac
 
         if [[ $mode == nav ]]; then
@@ -509,8 +549,8 @@ gsc() {
                 " ")    checked[cur]=$(( 1 - checked[cur] )) ;;
                 a)      v=1; (( c == n )) && v=0
                         for (( i = 0; i < n; i++ )); do checked[i]=$v; done ;;
-                d)      if [[ ${st[cur]} == "??" ]]; then less -R -- "${paths[cur]}"
-                        else git diff HEAD --color=always -- "${paths[cur]}" | less -R; fi
+                d)      if [[ ${st[cur]} == "??" ]]; then less -R -- "$root/${paths[cur]}"
+                        else "${gitr[@]}" diff HEAD --color=always -- "${paths[cur]}" | less -R; fi
                         tput civis ;;
                 q|ESC)  break ;;
             esac
@@ -535,11 +575,22 @@ gsc() {
     (( go )) || return 0
 
     for (( i = 0; i < n; i++ )); do
-        if (( checked[i] )); then git add -- "${paths[i]}"
-        elif (( staged[i] )); then git reset -q -- "${paths[i]}"; fi
+        (( !checked[i] && staged[i] )) || continue
+        picks=("${paths[i]}")
+        # A staged rename is also the deletion of the old path: unstage both or half of it is committed
+        [[ ${st[i]:0:1} == R ]] && picks+=("${from[i]}")
+        "${gitr[@]}" reset -q -- "${picks[@]}" || return 1
+    done
+    for (( i = 0; i < n; i++ )); do
+        # Nothing to add when the file is already fully staged (second status column empty)
+        (( checked[i] )) && [[ ${st[i]:1:1} != " " ]] || continue
+        picks=("${paths[i]}")
+        [[ ${st[i]:1:1} == R ]] && picks+=("${from[i]}")
+        "${gitr[@]}" add -- "${picks[@]}" || return 1
     done
     git commit -m "$msg" || return 1
-    if git rev-parse --abbrev-ref '@{u}' &>/dev/null; then git push; else git push -u origin HEAD; fi
+    if (( push )); then _b42_push
+    else echo -e "${GRN}Committed, not pushed.${R} ${D}Push it with${R} ${B}gp${R}"; fi
 }
 
 grc() {
@@ -605,7 +656,7 @@ grc() {
     _grc_load
     (( n == 0 )) && { echo "no commits yet"; return 0; }
 
-    local cur=0 top=0 go=0 note="" ok=0 cached=-1 cached_w=0 cached_vis=0 pending="" warn="" full orig tmp editor h1 h2
+    local cur=0 top=0 go=0 note="" ok=0 cached=-1 cached_w=0 cached_vis=0 pending="" warn="" full orig tmp editor h1 h2 undo=0
     local -a lines=() refs=()
     local k rest i idx end cols rows vis left_w right_w rule txt fill bg ptr box line old branch pill frame col
     local -a msg_lines=()
@@ -764,9 +815,15 @@ grc() {
                 ;;
             "")
                 if (( cur == 0 )); then note="already at this commit (HEAD)"; continue; fi
+                # With merges, the commits to undo are not simply the ones listed above this one
+                undo=$(git rev-list --count "${hashes[cur]}..HEAD")
+                if ! git rev-list --first-parent HEAD | grep -q "^${hashes[cur]}"; then
+                    tput cup $(( rows - 2 )) 0; tput el
+                    printf ' %s⚠ this commit comes from a merged branch: work done outside that branch is undone too%s' "$YEL" "$R"
+                fi
                 tput cup $(( rows - 1 )) 0; tput el
                 printf ' \e[30;41m REVERT \e[0m Revert %d commit(s) back to %s? %s(y/n)%s ' \
-                    "$cur" "${hashes[cur]}" "$B" "$R"
+                    "$undo" "${hashes[cur]}" "$B" "$R"
                 IFS= read -rsn1 k
                 [[ $k == [yYoO] ]] && { go=1; break; }
                 ;;
@@ -781,13 +838,36 @@ grc() {
         echo -e "${RED}grc: you have uncommitted changes, commit or stash them first${R}" >&2
         return 1
     fi
-    local target=${hashes[cur]} subject=${bodies[cur]%%$'\n'*}
-    if git revert --no-commit "$target..HEAD"; then
-        git commit -q -m "Revert to $target: $subject" \
-            && echo -e "${GRN}Reverted to $target${R} ($cur commit(s) undone)"
+    if git rev-parse -q --verify MERGE_HEAD &>/dev/null; then
+        echo -e "${RED}grc: a merge is in progress, finish or abort it first${R}" >&2
+        return 1
+    fi
+    local target=${hashes[cur]} subject=${bodies[cur]%%$'\n'*} f
+    if git diff --quiet "$target" HEAD; then
+        echo "grc: the files are already identical to $target, nothing to revert"
+        return 0
+    fi
+    # Files that come back must not overwrite untracked or ignored files with the same name
+    local root=$(git rev-parse --show-toplevel)
+    while IFS= read -r -d '' f; do
+        if [[ -L $root/$f || ( -e $root/$f && ! -d $root/$f ) ]]; then
+            printf '%sgrc: %s exists here but is not tracked, move or remove it first%s\n' "$RED" "$f" "$R" >&2
+            return 1
+        fi
+    done < <(git diff --no-renames --diff-filter=A --name-only -z HEAD "$target")
+    # Put the files back exactly as they were at the target, then commit that on top of the history.
+    # Nothing is replayed, so there can be no conflict and merge commits are not a problem.
+    if ! git read-tree -m -u HEAD "$target"; then
+        echo -e "${RED}grc: could not restore the files of $target, nothing changed${R}" >&2
+        return 1
+    fi
+    if git commit -q -m "Revert to $target: $subject"; then
+        echo -e "${GRN}Reverted to $target${R} ($undo commit(s) undone)"
+    elif git read-tree -m -u "$target" HEAD; then
+        echo -e "${RED}grc: the commit failed, your files were put back as they were${R}" >&2
+        return 1
     else
-        git revert --abort 2>/dev/null
-        echo -e "${RED}grc: revert failed (conflict or merge commit in range), nothing changed${R}" >&2
+        echo -e "${RED}grc: the commit failed, the reverted files are still staged${R}" >&2
         return 1
     fi
 }
@@ -823,36 +903,86 @@ gcp() {
                     --format='%h%x1f%an%x1f%ar%x1f%B%x1e' "HEAD...${srcs[sb]}" 2>/dev/null)
         n=${#hashes[@]}
     }
+
+    # FILES mode: files that differ between HEAD and the source. The diff goes from here to the
+    # source, so A is only on the source (copied) and M is on both sides (replaced). D is ignored.
+    local root=$(git rev-parse --show-toplevel)
+    local -a gitf=(git -C "$root" --literal-pathspecs) files=() fstat=()
+    local wmax=0
+    _gcp_load_files() {
+        files=(); fstat=(); checked=(); wmax=0
+        local e
+        while IFS= read -r -d '' e; do
+            [[ $e == [AM] ]] || { IFS= read -r -d '' _; continue; }
+            fstat+=("$e")
+            IFS= read -r -d '' e
+            files+=("$e"); checked+=(0)
+            (( ${#e} > wmax )) && wmax=${#e}
+        done < <(git -c core.quotePath=false diff --no-renames --name-status -z HEAD "${srcs[sb]}")
+        n=${#files[@]}
+    }
     _gcp_load
 
-    local cur=0 top=0 go=0 note="" cached=-1 cached_w=0 c
+    local mode=commits cur=0 top=0 go=0 note="" cached=-1 cached_w=0 cached_vis=0 c
     local k rest i idx end cols rows vis left_w right_w rule txt fill bg ptr box line old pill
+    local f p dir base maxw v w sc tot nnew nrep
     local -a msg_lines=() picks=()
     old=$(stty -g); stty -echo -isig
     tput smcup; tput civis
+    printf '\e[?7l'
 
     while true; do
         cols=$(tput cols); rows=$(tput lines)
         vis=$(( rows - 6 )); (( vis < 3 )) && vis=3
         left_w=30
+        # File paths get as much room as they need, up to half the screen
+        if [[ $mode == files ]]; then
+            (( wmax + 10 > left_w )) && left_w=$(( wmax + 10 ))
+            (( left_w > cols / 2 )) && left_w=$(( cols / 2 )); (( left_w < 30 )) && left_w=30
+        fi
         right_w=$(( cols - left_w - 4 )); (( right_w < 10 )) && right_w=10
         (( cur < top )) && top=$cur
         (( cur >= top + vis )) && top=$(( cur - vis + 1 ))
         end=$(( top + vis )); (( end > n )) && end=$n
         c=0; for i in "${checked[@]}"; do (( c += i )); done
+        nnew=0
+        if [[ $mode == files ]]; then
+            for (( i = 0; i < n; i++ )); do (( checked[i] )) && [[ ${fstat[i]} == A ]] && (( nnew++ )); done
+        fi
+        nrep=$(( c - nnew ))
 
-        if (( cached != cur || cached_w != right_w )); then
-            msg_lines=()
-            if (( n > 0 )); then
+        if (( cached != cur || cached_w != right_w || cached_vis != vis )); then
+            msg_lines=(); tot=0
+            if (( n > 0 )) && [[ $mode == files ]]; then
+                f=${files[cur]}
+                if [[ $("${gitf[@]}" diff --numstat HEAD "${srcs[sb]}" -- "$f") == -* ]]; then
+                    msg_lines=("${D}binary file${R}")
+                elif [[ ${fstat[cur]} == A ]]; then
+                    tot=$(git cat-file blob "${srcs[sb]}:$f" | awk 'END { print NR }')
+                    msg_lines=("${GRN}new file${R}${D} · $tot lines${R}" "")
+                    while IFS= read -r line || [[ -n $line ]]; do msg_lines+=("${GRN}+ ${line}${R}"); done \
+                        < <(git cat-file blob "${srcs[sb]}:$f" | head -n "$vis")
+                    (( tot += 2 ))
+                else
+                    # The diff header (diff --git, index, ---, +++) is dropped: it starts at the first hunk
+                    while IFS= read -r line; do msg_lines+=("$line"); done \
+                        < <("${gitf[@]}" diff --color=always HEAD "${srcs[sb]}" -- "$f" | sed -n '/@@/,$p')
+                fi
+            elif (( n > 0 )); then
                 msg_lines=("${B}${authors[cur]}${R}  ${D}${dates[cur]}${R}" "")
                 while IFS= read -r line; do msg_lines+=("$line"); done \
                     < <(printf '%s\n' "${bodies[cur]}" | fold -sw "$(( right_w - 1 ))")
             fi
-            cached=$cur; cached_w=$right_w
+            # Content taller than the panel ends with how much is hidden
+            (( tot < ${#msg_lines[@]} )) && tot=${#msg_lines[@]}
+            if (( tot > vis )); then
+                msg_lines=("${msg_lines[@]:0:vis-1}" "${D}… $(( tot - vis + 1 )) more lines${R}")
+            fi
+            cached=$cur; cached_w=$right_w; cached_vis=$vis
         fi
 
         printf '\e[H\e[J'
-        pill=$'\e[30;42m CHERRY-PICK \e[0m'
+        if [[ $mode == files ]]; then pill=$'\e[30;46m FILES \e[0m'; else pill=$'\e[30;42m CHERRY-PICK \e[0m'; fi
         printf ' %s%sgcp%s  %s←%s %s%s%s %s→%s  into %s⎇%s %s%s%s   %s   %s%d/%d selected%s\n' \
             "$B" "$CYN" "$R" "$D" "$R" "$B$YEL" "${srcs[sb]}" "$R" "$D" "$R" \
             "$D" "$R" "$B" "$branch" "$R" "$pill" "$D" "$c" "$n" "$R"
@@ -862,15 +992,29 @@ gcp() {
         for (( i = 0; i < vis; i++ )); do
             idx=$(( top + i ))
             if (( n == 0 && i == 0 )); then
-                printf '   %s(nothing new to pick)%s' "$D" "$R"
-                printf '%*s' $(( left_w - 25 )) ''
+                txt="(nothing new to pick)"; [[ $mode == files ]] && txt="(nothing different)"
+                printf '   %s%s%s%*s' "$D" "$txt" "$R" $(( left_w - 3 - ${#txt} )) ''
             elif (( idx < end )); then
                 bg=""; ptr=" "
                 if (( idx == cur )); then bg=$BG; ptr="${CYN}▌"; fi
                 if (( checked[idx] )); then box="${GRN}●"; else box="${D}○"; fi
-                line="${bg} ${ptr}${R}${bg} ${box}${R}${bg}  ${YEL}${B}${hashes[idx]}${R}${bg}"
-                printf '%s' "$line"
-                printf '%*s%s' $(( left_w - ${#hashes[idx]} - 6 )) '' "$R"
+                if [[ $mode == files ]]; then
+                    p=${files[idx]}; dir=""; base=$p
+                    if [[ $p == */* ]]; then dir=${p%/*}/; base=${p##*/}; fi
+                    # Long paths are cut on the left so the file name stays visible
+                    maxw=$(( left_w - 10 ))
+                    if (( ${#dir} + ${#base} > maxw )); then
+                        v=$(( maxw - ${#base} - 1 ))
+                        if (( v > 0 )); then dir="…${dir: -v}"; else dir=""; base="…${base: -(maxw - 1)}"; fi
+                    fi
+                    if [[ ${fstat[idx]} == A ]]; then sc=$GRN; else sc=$YEL; fi
+                    line="${bg} ${ptr}${R}${bg} ${box}${R}${bg}  ${sc}${B}${fstat[idx]}${R}${bg}  ${D}${dir}${R}${bg}${base}"
+                    w=$(( ${#dir} + ${#base} + 9 ))
+                else
+                    line="${bg} ${ptr}${R}${bg} ${box}${R}${bg}  ${YEL}${B}${hashes[idx]}${R}${bg}"
+                    w=$(( ${#hashes[idx]} + 6 ))
+                fi
+                printf '%s%*s%s' "$line" $(( left_w - w )) '' "$R"
             else
                 printf '%*s' "$left_w" ''
             fi
@@ -889,10 +1033,14 @@ gcp() {
         else
             printf ' %s%s%s\n' "$D" "$rule" "$R"
         fi
+        # With nothing else to say, FILES mode sums up the selection: "replaced" overwrites a local version
+        if [[ -z $note && $mode == files ]] && (( c > 0 )); then
+            (( nnew )) && note="$nnew new"
+            (( nrep )) && note+="${note:+ · }$nrep replaced"
+        fi
         if [[ -n $note ]]; then printf ' %s⚠ %s%s\n' "$YEL" "$note" "$R"; else echo; fi
-        printf ' %s↑↓%s%s move%s  %s←→%s%s branch%s  %sspace%s%s toggle%s  %sa%s%s all%s  %senter%s%s pick%s  %sq%s%s quit%s' \
-            "$B" "$R" "$D" "$R" "$B" "$R" "$D" "$R" "$B" "$R" "$D" "$R" \
-            "$B" "$R" "$D" "$R" "$B" "$R" "$D" "$R" "$B" "$R" "$D" "$R"
+        if [[ $mode == files ]]; then txt="commits"; line="copy"; else txt="files"; line="pick"; fi
+        printf ' %s' "${B}↑↓${R}${D} move${R}  ${B}←→${R}${D} branch${R}  ${B}tab${R}${D} ${txt}${R}  ${B}space${R}${D} toggle${R}  ${B}a${R}${D} all${R}  ${B}d${R}${D} diff${R}  ${B}enter${R}${D} ${line}${R}  ${B}q${R}${D} quit${R}"
 
         IFS= read -rsn1 k
         note=""
@@ -913,28 +1061,69 @@ gcp() {
             PGUP)   (( cur -= vis )); (( cur < 0 )) && cur=0 ;;
             PGDN)   (( cur += vis )); (( cur > n - 1 )) && cur=$(( n - 1 )); (( cur < 0 )) && cur=0 ;;
             LEFT|h|RIGHT|l|$'\t')
-                if [[ $k == LEFT || $k == h ]]; then sb=$(( (sb - 1 + nb) % nb ))
+                if [[ $k == $'\t' ]]; then
+                    if [[ $mode == files ]]; then mode=commits; else mode=files; fi
+                elif [[ $k == LEFT || $k == h ]]; then sb=$(( (sb - 1 + nb) % nb ))
                 else sb=$(( (sb + 1) % nb )); fi
-                _gcp_load; cur=0; top=0; cached=-1 ;;
+                if [[ $mode == files ]]; then _gcp_load_files; else _gcp_load; fi
+                cur=0; top=0; cached=-1 ;;
             " ")    (( n > 0 )) && checked[cur]=$(( 1 - checked[cur] )) ;;
-            a)      local v=1; (( c == n )) && v=0
+            a)      v=1; (( c == n )) && v=0
                     for (( i = 0; i < n; i++ )); do checked[i]=$v; done ;;
+            d)      if (( n == 0 )); then continue
+                    elif [[ $mode == files ]]; then
+                        "${gitf[@]}" diff --color=always HEAD "${srcs[sb]}" -- "${files[cur]}" | less -R
+                    else git show --color=always "${hashes[cur]}" | less -R; fi
+                    tput civis; printf '\e[?7l' ;;
             q|ESC|$'\x03') break ;;
             "")
-                if (( n == 0 )); then note="nothing to pick on ${srcs[sb]}"; continue; fi
-                (( c == 0 )) && checked[cur]=1 && c=1
-                tput cup $(( rows - 1 )) 0; tput el
-                printf ' \e[30;42m PICK \e[0m Cherry-pick %d commit(s) from %s into %s? %s(y/n)%s ' \
-                    "$c" "${srcs[sb]}" "$branch" "$B" "$R"
+                if [[ $mode == files ]]; then
+                    if (( n == 0 )); then note="nothing to copy from ${srcs[sb]}"; continue; fi
+                    if (( c == 0 )); then
+                        checked[cur]=1; c=1; nnew=0; nrep=0
+                        if [[ ${fstat[cur]} == A ]]; then nnew=1; else nrep=1; fi
+                    fi
+                    tput cup $(( rows - 1 )) 0; tput el
+                    printf ' \e[30;46m COPY \e[0m Copy %d file(s) from %s into %s (%d new, %d replaced)? %s(y/n)%s ' \
+                        "$c" "${srcs[sb]}" "$branch" "$nnew" "$nrep" "$B" "$R"
+                else
+                    if (( n == 0 )); then note="nothing to pick on ${srcs[sb]}"; continue; fi
+                    (( c == 0 )) && checked[cur]=1 && c=1
+                    tput cup $(( rows - 1 )) 0; tput el
+                    printf ' \e[30;42m PICK \e[0m Cherry-pick %d commit(s) from %s into %s? %s(y/n)%s ' \
+                        "$c" "${srcs[sb]}" "$branch" "$B" "$R"
+                fi
                 IFS= read -rsn1 k
                 [[ $k == [yYoO] ]] && { go=1; break; }
                 ;;
         esac
     done
 
+    printf '\e[?7h'
     tput cnorm; tput rmcup; stty "$old"
-    unset -f _gcp_load
+    unset -f _gcp_load _gcp_load_files
     (( go )) || return 0
+
+    if [[ $mode == files ]]; then
+        # git restore overwrites without asking: a checked file with local work stops everything
+        for (( i = 0; i < n; i++ )); do
+            (( checked[i] )) || continue
+            f=${files[i]}
+            if [[ ${fstat[i]} == M ]] && ! "${gitf[@]}" diff --quiet HEAD -- "$f"; then
+                printf '%sgcp: %s has uncommitted changes, commit or stash them first%s\n' "$RED" "$f" "$R" >&2
+                return 1
+            fi
+            if [[ ${fstat[i]} == A && ( -e $root/$f || -L $root/$f ) ]]; then
+                printf '%sgcp: %s already exists here (untracked), move or remove it first%s\n' "$RED" "$f" "$R" >&2
+                return 1
+            fi
+            picks+=("$f")
+        done
+        "${gitf[@]}" restore --source="${srcs[sb]}" --staged --worktree -- "${picks[@]}" || return 1
+        echo -e "${GRN}Copied ${#picks[@]} file(s) from ${srcs[sb]} into $branch${R} ${D}(staged, not committed)${R}"
+        echo -e "${D}Commit them with${R} ${B}gsc${R}"
+        return 0
+    fi
 
     if ! git diff --quiet || ! git diff --cached --quiet; then
         echo -e "${RED}gcp: you have uncommitted changes, commit or stash them first${R}" >&2
@@ -946,6 +1135,180 @@ gcp() {
     else
         echo -e "${YEL}gcp: conflict. Fix the files, then 'git add' + 'git cherry-pick --continue'${R}" >&2
         echo -e "${YEL}     or cancel everything with 'git cherry-pick --abort'${R}" >&2
+        return 1
+    fi
+}
+
+unalias gst 2>/dev/null
+gst() {
+    git rev-parse --is-inside-work-tree &>/dev/null || { echo "not a git repo"; return 1; }
+    # Internal helpers are removed once gst returns
+    trap 'unset -f _gst_load _gst_same; trap - RETURN' RETURN
+
+    local R=$'\e[0m' B=$'\e[1m' D=$'\e[2m'
+    local RED=$'\e[31m' GRN=$'\e[32m' YEL=$'\e[33m' CYN=$'\e[36m'
+    local BG=$'\e[48;5;237m'
+
+    # Stashes are listed newest first, so the position in the arrays is the N of stash@{N}
+    local -a hashes=() dates=() subjects=()
+    local n=0
+    _gst_load() {
+        hashes=(); dates=(); subjects=()
+        local h d s
+        while IFS=$'\x1f' read -r h d s; do
+            hashes+=("$h"); dates+=("$d"); subjects+=("$s")
+        done < <(git stash list --format='%H%x1f%ar%x1f%gs' 2>/dev/null)
+        n=${#hashes[@]}
+    }
+    # Stash numbers shift when another terminal adds or drops one: check before acting on a number
+    _gst_same() { [[ $(git rev-parse -q --verify "stash@{$1}" 2>/dev/null) == "${hashes[$1]}" ]]; }
+
+    _gst_load
+    (( n == 0 )) && { echo "no stashes"; return 0; }
+
+    local cur=0 top=0 act="" note="" ok=0 cached=-1 cached_w=0 cached_vis=0
+    local k rest i idx end cols rows vis left_w right_w maxw rule txt bg ptr line old branch pill frame col
+    local -a msg_lines=() dropped=()
+    branch=$(git branch --show-current)
+    [[ -z $branch ]] && branch=$(git rev-parse --short HEAD)
+    old=$(stty -g); stty -echo -isig
+    tput smcup; tput civis
+    printf '\e[?7l'
+
+    while true; do
+        cols=$(tput cols); rows=$(tput lines)
+        vis=$(( rows - 6 )); (( vis < 3 )) && vis=3
+        left_w=$(( cols * 2 / 5 )); (( left_w < 30 )) && left_w=30
+        right_w=$(( cols - left_w - 4 )); (( right_w < 10 )) && right_w=10
+        (( cur > n - 1 )) && cur=$(( n - 1 ))
+        (( cur < top )) && top=$cur
+        (( cur >= top + vis )) && top=$(( cur - vis + 1 ))
+        end=$(( top + vis )); (( end > n )) && end=$n
+
+        if (( cached != cur || cached_w != right_w || cached_vis != vis )); then
+            msg_lines=("${B}stash@{$cur}${R}  ${D}${dates[cur]}${R}" "")
+            # One line more than what fits is enough to know that the diff is cut
+            while IFS= read -r line; do msg_lines+=("$line"); done \
+                < <(git stash show --include-untracked --patch-with-stat --stat="$right_w" --color=always \
+                        "${hashes[cur]}" 2>/dev/null | head -n "$(( vis - 1 ))" | tr -d '\r')
+            if (( ${#msg_lines[@]} > vis )); then
+                msg_lines=("${msg_lines[@]:0:vis-1}" "${D}… press d for the full diff${R}")
+            fi
+            cached=$cur; cached_w=$right_w; cached_vis=$vis
+        fi
+
+        # The whole frame is built in memory and written in one go to avoid flickering
+        pill=$'\e[30;46m STASH \e[0m'
+        printf -v line ' %s%sgst%s  %s⎇%s %s%s%s   %s   %s%d/%d%s\e[K\n' \
+            "$B" "$CYN" "$R" "$D" "$R" "$B" "$branch" "$R" "$pill" "$D" "$((cur + 1))" "$n" "$R"
+        frame=$'\e[H'$line
+        printf -v rule '%*s' $(( cols - 2 )) ''; rule=${rule// /─}
+        frame+=" ${D}${rule}${R}"$'\e[K\n'
+
+        for (( i = 0; i < vis; i++ )); do
+            idx=$(( top + i ))
+            if (( idx < end )); then
+                bg=""; ptr=" "
+                if (( idx == cur )); then bg=$BG; ptr="${CYN}▌"; fi
+                txt=${subjects[idx]}
+                maxw=$(( left_w - ${#idx} - 5 ))
+                (( ${#txt} > maxw )) && txt="${txt:0:maxw-1}…"
+                printf -v line '%s %s%s%s %s%s%s  %s%*s%s' "$bg" "$ptr" "$R" "$bg" \
+                    "$YEL$B" "$idx" "$R$bg" "$txt" $(( maxw - ${#txt} )) '' "$R"
+            else
+                printf -v line '%*s' "$left_w" ''
+            fi
+            frame+="$line ${CYN}│${R} ${msg_lines[i]}${R}"$'\e[K\n'
+        done
+
+        txt=""
+        (( top > 0 )) && txt+="↑ $top more  "
+        (( end < n )) && txt+="↓ $(( n - end )) more"
+        txt=${txt%  }
+        if [[ -n $txt ]]; then
+            i=$(( cols - 6 - ${#txt} )); (( i < 0 )) && i=0
+            printf -v line '%*s' "$i" ''
+            frame+=" ${D}── ${txt} ${line// /─}${R}"$'\e[K\n'
+        else
+            frame+=" ${D}${rule}${R}"$'\e[K\n'
+        fi
+        txt=""; col=""
+        if (( ok )); then txt="✓ $note"; col=$GRN
+        elif [[ -n $note ]]; then txt="⚠ $note"; col=$YEL; fi
+        frame+=" ${col}${txt}${R}"$'\e[K\n'
+        frame+=" ${B}↑↓${R}${D} move${R}  ${B}enter${R}${D} apply (keep stash)${R}  ${B}p${R}${D} pop (apply + drop)${R}  ${B}r${R}${D} drop${R}  ${B}d${R}${D} diff${R}  ${B}q${R}${D} quit${R}"
+        printf '%s\e[K\e[J' "$frame"
+
+        IFS= read -rsn1 k || k=q
+        note=""; ok=0
+        if [[ $k == $'\e' ]]; then
+            rest=""; IFS= read -rsn2 -t 0.05 rest
+            case $rest in
+                "[A") k=UP ;; "[B") k=DOWN ;;
+                "[5") IFS= read -rsn1 -t 0.05 _; k=PGUP ;;
+                "[6") IFS= read -rsn1 -t 0.05 _; k=PGDN ;;
+                "") k=ESC ;;
+                *) k=IGN ;;
+            esac
+        fi
+
+        case $k in
+            UP|k)   (( cur > 0 )) && (( cur-- )) ;;
+            DOWN|j) (( cur < n - 1 )) && (( cur++ )) ;;
+            PGUP)   (( cur -= vis )); (( cur < 0 )) && cur=0 ;;
+            PGDN)   (( cur += vis )); (( cur > n - 1 )) && cur=$(( n - 1 )) ;;
+            d)      git stash show --include-untracked -p --color=always "${hashes[cur]}" | less -R
+                    tput civis; printf '\e[?7l' ;;
+            q|ESC|$'\x03') break ;;
+            ""|p|r|R)
+                tput cup $(( rows - 1 )) 0; tput el
+                case $k in
+                    "") printf ' \e[30;42m APPLY \e[0m Apply stash %d onto %s and keep it? %s(y/n)%s ' "$cur" "$branch" "$B" "$R" ;;
+                    p)  printf ' \e[30;43m POP \e[0m Apply stash %d onto %s and drop it? %s(y/n)%s ' "$cur" "$branch" "$B" "$R" ;;
+                    *)  printf ' \e[30;41m DROP \e[0m Drop stash %d without applying it? %s(y/n)%s ' "$cur" "$B" "$R" ;;
+                esac
+                IFS= read -rsn1 rest
+                [[ $rest == [yYoO] ]] || continue
+                if ! _gst_same "$cur"; then
+                    _gst_load; cached=-1; note="the stash list changed, check it and try again"
+                    (( n == 0 )) && break
+                    continue
+                fi
+                case $k in
+                    "") act=apply; break ;;
+                    p)  act=pop; break ;;
+                esac
+                if git stash drop -q "stash@{$cur}" 2>/dev/null; then
+                    dropped+=("${hashes[cur]:0:10}  ${subjects[cur]}")
+                    note="stash $cur dropped"; ok=1
+                    _gst_load; cached=-1
+                    (( n == 0 )) && break
+                else
+                    note="could not drop stash $cur"
+                fi
+                ;;
+        esac
+    done
+
+    printf '\e[?7h'
+    tput cnorm; tput rmcup; stty "$old"
+
+    # A dropped stash still exists until git cleans up: its hash is the only way back to it
+    if (( ${#dropped[@]} )); then
+        echo -e "${GRN}Dropped ${#dropped[@]} stash(es)${R} ${D}(undo with: git stash apply <hash>)${R}"
+        printf '  %s\n' "${dropped[@]}"
+    fi
+    [[ -n $act ]] || return 0
+
+    if git stash "$act" "stash@{$cur}"; then
+        txt="Applied stash $cur onto $branch"
+        if [[ $act == pop ]]; then txt+=" and dropped it"; else txt+=" (stash kept)"; fi
+        echo -e "${GRN}${txt}${R}"
+    elif [[ -n $(git diff --name-only --diff-filter=U) ]]; then
+        echo -e "${YEL}gst: conflict. Fix the files, then 'git add' them. The stash was kept${R}" >&2
+        return 1
+    else
+        echo -e "${RED}gst: could not $act stash $cur, the stash was kept${R}" >&2
         return 1
     fi
 }
