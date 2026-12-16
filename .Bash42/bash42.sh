@@ -5,6 +5,7 @@ dir="$(dirname ${BASH_SOURCE[0]})"
 . "${dir}/commands/python.sh"
 . "${dir}/commands/c.sh"
 . "${dir}/commands/terminal.sh"
+. "${dir}/commands/pet.sh"
 . "${dir}/utils/welcome.sh"
 . "${dir}/utils/help.sh"
 

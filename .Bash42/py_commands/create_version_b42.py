@@ -6,6 +6,7 @@ from typing import Any
 import sys
 import os
 import shutil
+import tempfile
 
 from utils import (
     parse_version,
@@ -16,6 +17,9 @@ from utils import (
 
 
 INSTALL_PATH = Path(__file__).parent.parent
+
+# Personal data: shipping it would overwrite every user's own on update
+USER_FILES = (".pet", ".pet.*", ".welcome_mode")
 
 
 def ask_version(current: str) -> tuple[int, int, int]:
@@ -42,8 +46,12 @@ def ask_version(current: str) -> tuple[int, int, int]:
 
 
 def create_zip(bash_dir: str) -> str:
-    zip_name: str = "Bash42"
-    return shutil.make_archive(zip_name, "zip", base_dir=bash_dir)
+    zip_name: str = os.path.abspath("Bash42")
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copytree(bash_dir, Path(tmp) / bash_dir,
+                        ignore=shutil.ignore_patterns(*USER_FILES))
+        return shutil.make_archive(zip_name, "zip", root_dir=tmp,
+                                   base_dir=bash_dir)
 
 
 def update_versions(version: str, archive: str, dest_dir: Path) -> None:

@@ -99,6 +99,10 @@ welcomebash42()
             __bash42_welcomebash42_big
             ;;
     esac
+
+    if [[ "$mode" != "mute" ]]; then
+        __pet42_banner
+    fi
 }
 
 max42()

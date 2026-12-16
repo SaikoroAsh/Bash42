@@ -87,6 +87,7 @@ _help42_plain()
     echo -e "  ║   ${CYANB} max42 :${WHITE} Set the big welcome banner${CYAN}                                    ║"
     echo -e "  ║   ${CYANB} min42 :${WHITE} Set the compact welcome banner${CYAN}                                ║"
     echo -e "  ║   ${CYANB} mute42:${WHITE} Disable the welcome banner${CYAN}                                    ║"
+    echo -e "  ║   ${CYANB} pet42 :${WHITE} Adopt a cat, a bunny or a dog and keep it happy${CYAN} ${NEW}         ║"
     echo -e "  ║   ${CYANB} sl    :${WHITE} Same as ls but if you're not so good with your keyboard${CYAN}       ║"
 
     echo "  ║                                                                          ║"
@@ -147,6 +148,7 @@ _help42_load_entries()
         "max42|Enable the large welcome banner|Turn on the expanded welcome display when you want the full Bash42 intro to appear at shell startup."
         "min42|Enable the compact welcome banner|Switch Bash42 back to the smaller startup banner for a cleaner terminal at login."
         "mute42|Disable the welcome banner|Turn off the Bash42 startup banner completely when you prefer a minimal prompt at shell launch."
+        "pet42|Adopt and look after a pet|Adopt a cat, a bunny or a dog that lives off your Bash42 commands. Each command makes it happy and gives it XP, but costs 2 energy. Without energy, commands hurt its mood until it faints. Its mood also fades slowly when you are away, but that alone never makes it faint. Press f, or run pet42 feed, to give it food, which it turns into energy every 5 minutes. Run pet42 adopt to start over with a new pet."
         "sl|Open the Bash42 project page|Quick shortcut to the project's repository page so you can share, browse, or visit the project from the shell."
     )
 
