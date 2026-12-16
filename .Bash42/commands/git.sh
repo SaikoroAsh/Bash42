@@ -85,11 +85,54 @@ gre()
 
 gbr() {
     # Internal helpers are removed once gbr returns
-    trap 'unset -f _gbr_rebuild_display _gbr_emit; trap - RETURN' RETURN
+    trap 'unset -f _gbr_load _gbr_checkout _gbr_reload _gbr_rebuild_display _gbr_emit; trap - RETURN' RETURN
     git rev-parse --is-inside-work-tree &>/dev/null || { echo "gbr: not a git repository" >&2; return 1; }
 
     local -a branches
-    mapfile -t branches < <(git for-each-ref --format='%(refname:short)' refs/heads/ 2>/dev/null)
+    # Branches that only exist on a remote: name -> remote/name
+    local -A remote_of
+
+    # Local branches first, then the remote ones without a local copy: each name is listed once
+    _gbr_load() {
+        local name sym remote
+        local -A known=()
+        remote_of=()
+        mapfile -t branches < <(git for-each-ref --format='%(refname:lstrip=2)' refs/heads/ 2>/dev/null)
+        for name in "${branches[@]}"; do known["$name"]=1; done
+        # origin goes first, so it wins when several remotes have the same branch
+        while IFS= read -r remote; do
+            while IFS=$'\t' read -r name sym; do
+                name=${name#"refs/remotes/$remote/"}
+                # origin/HEAD is only an alias of another branch
+                [[ -n $sym || -n ${known["$name"]} ]] && continue
+                known["$name"]=1
+                branches+=("$name")
+                remote_of["$name"]="$remote/$name"
+            done < <(git for-each-ref --format='%(refname)%09%(symref)' "refs/remotes/$remote/" 2>/dev/null)
+        done < <(git remote | grep -x origin; git remote | grep -vx origin)
+    }
+
+    # A remote-only branch gets a local copy that tracks it
+    _gbr_checkout() {
+        if [[ -n ${remote_of["$1"]} ]]; then
+            git checkout -b "$1" --track "refs/remotes/${remote_of["$1"]}"
+        else
+            git checkout "$1"
+        fi
+    }
+
+    # Refresh the list and put the cursor back on the current branch
+    _gbr_reload() {
+        local i
+        _gbr_load
+        current=$(git branch --show-current)
+        _gbr_rebuild_display
+        count_display=${#display_label[@]}
+        cur=0
+        for i in "${!display_branch[@]}"; do [[ "${display_branch[$i]}" == "$current" ]] && cur=$i; done
+    }
+
+    _gbr_load
     local n=${#branches[@]}
     (( n == 0 )) && { echo "gbr: no branches yet (no commits)" >&2; return 1; }
 
@@ -129,7 +172,10 @@ gbr() {
             [[ "${seen[$node]}" == "1" ]] && return
             seen["$node"]=1
             local idx=${#display_label[@]}
-            display_label[idx]="$(printf '%*s' $((depth * 2)) '')${node##*/}"
+            # Only drop the prefix already shown by the parent, so fix/a and feat/a stay distinct
+            local short="$node"
+            [[ -n "${parent_of[$node]}" ]] && short="${node#"${parent_of[$node]}"/}"
+            display_label[idx]="$(printf '%*s' $((depth * 2)) '')$short"
             display_branch[idx]="$node"
             local -a kids=()
             if [[ -n "${child_map[$node]}" ]]; then
@@ -198,6 +244,7 @@ gbr() {
             fi
             lbl="${display_label[$i]}"
             line="${bg} ${ptr}${R}${bg} ${box}${R}${bg}  ${B}${lbl}${R}${bg}"
+            [[ -n $branchname && -n ${remote_of["$branchname"]} ]] && line+=" ${D}(remote)${R}${bg}"
             printf '%s\e[K%s\n' "$line" "$R"
         done
         for (( i = end - top; i < vis; i++ )); do echo; done
@@ -238,11 +285,14 @@ gbr() {
 
             local target="$selected"
             local source="$merge_src"
+            local source_ref="refs/heads/$source"
+            [[ -n ${remote_of["$source"]} ]] && source_ref="refs/remotes/${remote_of["$source"]}"
             tput cup $(( rows - 1 )) 0; tput el
             printf ' \e[30;46m MERGE \e[0m Merge %s into %s? %s(y/n)%s ' "$source" "$target" "$B" "$R"
             IFS= read -rsn1 k
             if [[ $k == [yYoO] ]]; then
-                if git checkout "$target" >/dev/null 2>&1; then
+                if _gbr_checkout "$target" >/dev/null 2>&1; then
+                    _gbr_reload
                     if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
                         git pull --ff-only >/dev/null 2>&1 || {
                             merge_src=""
@@ -259,11 +309,8 @@ gbr() {
                             }
                         fi
                     fi
-                    if git merge --no-edit "$source" >/dev/null 2>&1; then
-                        current=$(git branch --show-current)
-                        mapfile -t branches < <(git for-each-ref --format='%(refname:short)' refs/heads/ 2>/dev/null)
-                        _gbr_rebuild_display
-                        count_display=${#display_label[@]}
+                    if git merge --no-edit "$source_ref" >/dev/null 2>&1; then
+                        _gbr_reload
                         merge_src=""
                         merge_note="merged $source into $target"
                         continue
@@ -290,18 +337,31 @@ gbr() {
                 note="cannot delete current branch"
                 continue
             fi
+            if [[ -n ${remote_of["$target"]} ]]; then
+                note="$target only exists on the remote: nothing to delete here"
+                continue
+            fi
             tput cup $(( rows - 1 )) 0; tput el
             printf ' \e[30;41m DELETE \e[0m Delete branch %s? %s(y/n)%s ' "$target" "$B" "$R"
             IFS= read -rsn1 k
             if [[ $k == [yYoO] ]]; then
-                if git branch -D -- "$target" >/dev/null 2>&1; then
-                    mapfile -t branches < <(git for-each-ref --format='%(refname:short)' refs/heads/ 2>/dev/null)
-                    current=$(git branch --show-current)
-                    _gbr_rebuild_display
-                    count_display=${#display_label[@]}
-                    cur=0
-                    for i in "${!display_branch[@]}"; do [[ "${display_branch[$i]}" == "$current" ]] && cur=$i; done
-                    note="branch deleted"
+                # -d refuses to delete unmerged work: only force it after a second, explicit confirmation
+                local tip lost deleted=0
+                tip=$(git rev-parse --short "refs/heads/$target")
+                if git branch -d -- "$target" >/dev/null 2>&1; then
+                    deleted=1
+                else
+                    lost=$(git rev-list --count "refs/heads/$target" --not HEAD)
+                    tput cup $(( rows - 1 )) 0; tput el
+                    printf ' \e[30;41m UNMERGED \e[0m %s has %s commit(s) not in %s. Delete anyway? %s(y/n)%s ' \
+                        "$target" "$lost" "${current:-HEAD}" "$B" "$R"
+                    IFS= read -rsn1 k
+                    [[ $k == [yYoO] ]] || { note="$target kept"; continue; }
+                    git branch -D -- "$target" >/dev/null 2>&1 && deleted=1
+                fi
+                if (( deleted )); then
+                    _gbr_reload
+                    note="$target deleted (was $tip)"
                     continue
                 else
                     note="could not delete $target"
@@ -315,7 +375,7 @@ gbr() {
     (( cur < 0 )) && return 0
     sel_branch="${display_branch[$cur]}"
     if [[ -z $sel_branch ]]; then echo "No branch at selection"; return 1; fi
-    git checkout "$sel_branch"
+    _gbr_checkout "$sel_branch"
 }
 
 gsc() {
