@@ -1,5 +1,14 @@
 [
     {
+        "version": "2.7.0",
+        "download_url": "https://github.com/SaikoroAsh/Bash42/releases/download/v2.7.0/Bash42.zip",
+        "sha256": "df59825be4d1a802410d52c5bbf07724bd7238c0016cde873dcd1fcea3ecf8ae",
+        "changelog": [
+            "Added: pet42 (adopt a cat, a bunny or a dog), gst (browse stashes), gl (git pull), gcp files mode",
+            "Updated: gbr (remote branches), gsc (commit without pushing), grc, gg, gd, gp, hub"
+        ]
+    },
+    {
         "version": "2.6.0",
         "download_url": "https://github.com/SaikoroAsh/Bash42/releases/download/v2.6.0/Bash42.zip",
         "sha256": "1c532a812bc25fc7528d6228df3f86d873ab2899a0d236999c968931adc52cbb",
